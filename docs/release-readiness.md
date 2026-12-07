@@ -73,3 +73,10 @@ All tests use local fixtures. This item performed no live transactions,
 deployment, frontend work or judging submission.
 
 The workspace refused `git add` because `.git/index.lock` is on a read-only filesystem. Automatic approval review rejected the retry before it ran with the message “approval request failed.” The seven source files remain in the working tree and the report remains untracked.
+
+## Launch adaptation
+
+The checks above describe the source before it was adapted for the IMD
+`evm_contracts` launch. [ADAPTATION.md](../ADAPTATION.md) lists what changed
+afterwards (bounded deadline and settlement window, judge kept apart from the
+owner roles, `declareShortfall()`, ABI at `docs/abi/`) and the tests for each.

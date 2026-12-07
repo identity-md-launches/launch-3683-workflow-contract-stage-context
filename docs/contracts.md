@@ -2,7 +2,9 @@
 
 `src/ImdChristmasTree.sol` is a standalone, non-upgradeable ETH contract (MIT).
 No ERC token, proxy, administrator sweep, or external payment dependency.
-The raw JSON ABI is `abi/ImdChristmasTree.json`.
+The raw JSON ABI is `docs/abi/ImdChristmasTree.json`; `abi/ImdChristmasTree.json`
+is a byte-identical copy kept at the path earlier releases used. Changes made
+for the launch are listed in [ADAPTATION.md](../ADAPTATION.md).
 
 ## Local setup
 
@@ -39,7 +41,11 @@ binary can be passed to each command with `--use /path/to/solc-0.8.30`.
 3. Set the future Unix timestamp with `setDeadline`, actual judging authority
    with `setJudge`, ten positional basis-point shares with
    `setWinnerSharesBps`, and positive window duration in seconds with
-   `setSettlementWindow`. Acknowledge the published refund terms with
+   `setSettlementWindow`. The deadline may be at most 366 days ahead
+   (`MAX_DEADLINE_DELAY`) and the window at most 365 days
+   (`MAX_SETTLEMENT_WINDOW`); both are Unix seconds, not milliseconds. The
+   judge must be an address other than the owner, a nominated owner and the
+   fee beneficiary. Acknowledge the published refund terms with
    `setFailureRule(0)` once the owner has approved them. Shares must sum to
    10,000. A zero share is permitted.
 4. Publish immutable versioned slot data with all 10,000 positions and rotations;
@@ -64,7 +70,9 @@ Kinds: 1 bauble (0.001 ETH), 2 snowflake (0.002), 3 bell (0.003),
 Gas is extra. The topper is not a purchasable kind.
 
 A valid direct referrer already owns at least one ornament, is nonzero, and
-is not the buyer. Valid splits: 25% referral, 60% treasury, 10% founder,
+is not the buyer. The rule compares addresses: a person who controls two
+addresses can refer one from the other after one purchase, and the chain
+cannot tell them apart. Valid splits: 25% referral, 60% treasury, 10% founder,
 5% operations. An invalid or absent referral sends 85% to the treasury and
 15% to the immutable fee beneficiary. Both fee portions accrue to the
 constructor's initial owner. Administrative transfers preserve the recipient
@@ -78,15 +86,25 @@ Sales and entries close at the deadline. The only supported policy is
 | State after sales close | Settlement | Refunds |
 |---|---|---|
 | Fewer than ten recorded entries | Unavailable | Open at the deadline |
-| At least ten recorded entries, before settlement end | Judge may submit ten distinct existing wish IDs | Unavailable |
+| At least ten recorded entries, before settlement end | Judge may submit ten distinct existing wish IDs | Unavailable, unless the judge declares a shortfall |
+| Judge declared a shortfall (`declareShortfall`) | Closed | Open from the declaration |
 | At least ten recorded entries and unsettled at settlement end | Closed | Open at settlement end |
 | Settled successfully | Final | Unavailable |
 
 Settlement can start at the deadline. Settlement end is deadline plus the
 configured window. The upper boundary is exclusive for settlement and inclusive
-for refunds. If offchain review finds fewer than ten qualifying wishes among ten
-or more recorded entries, the judge does not settle and the timeout branch
-opens refunds. The same branch covers judge inactivity and failed submissions.
+for refunds. Recorded entries are free, so their count does not show how many
+qualify. If offchain review finds fewer than ten qualifying wishes among ten
+or more recorded entries, the judge calls `declareShortfall()` at or after the
+deadline: refunds open at once and settlement closes for good. If the judge
+does neither, the timeout branch opens refunds at settlement end; it covers
+judge inactivity and failed submissions. The window is at most 365 days, so
+that time is always bounded.
+
+The judge is fully trusted with the gift pool: `settle` pays the whole
+treasury to the authors of the ten wish IDs it submits, and the judging policy
+is a hash commitment the chain cannot enforce. The contract only keeps the
+role apart from the owner, a nominated owner and the fee beneficiary.
 
 Each refund credits the buyer's original gift contribution in wei, summed
 across purchases. This is 60% of each purchase with a valid referral and 85%
@@ -120,17 +138,18 @@ participant liability; such surplus is not withdrawable.
 | constructor(address initialOwner) | Initialize the nonzero administrator and immutable fee beneficiary. |
 | transferOwnership(address nextOwner) | Owner nominates nonzero successor; may replace nomination. |
 | acceptOwnership() | Only pending successor accepts; clears pending owner. |
-| setDeadline(uint256) | Owner before launch; future timestamp. |
-| setJudge(address) | Owner before launch; nonzero judge. |
+| setDeadline(uint256) | Owner before launch; future timestamp at most 366 days ahead. |
+| setJudge(address) | Owner before launch; nonzero judge that is not the owner, pending owner or fee beneficiary. |
 | setWinnerSharesBps(uint16[10]) | Owner before launch; sum exactly 10000. |
-| setSettlementWindow(uint256) | Owner before launch; positive seconds, no overflow of deadline + window. |
+| setSettlementWindow(uint256) | Owner before launch; positive seconds, at most 365 days. |
 | setFailureRule(uint8) | Owner before launch. Select 0 RefundBuyers. Legacy value 1 reverts. |
 | setJudgingPolicy(bytes32,string) | Owner before launch. Nonzero SHA-256 of exact published criteria and terms, with optional URI. |
 | setSlotData(uint16,bytes32) | Owner before launch; nonzero version and SHA-256 digest. |
-| launch() | Owner; all required valid settings; irreversible. |
+| launch() | Owner; all required valid settings, checked again including both bounds and the judge's separation; irreversible. |
 | buy(uint16 slot,uint8 kind,uint24 color,string wish,address referrer) | Payable, exact listed price; slot 0–9999 unoccupied; RGB integer color; optional wish at most 280 bytes. |
 | submitWish(string wish) | No ETH payment (gas only); nonempty at most 280 bytes; one entry per address. |
 | settle(uint256[10] wishIds) | Frozen judge, after deadline, permissible settlement period; ten distinct existing IDs. |
+| declareShortfall() | Frozen judge, at or after the deadline while the outcome is pending; opens refunds and closes settlement. |
 | refund() | Credit caller's own remaining treasury contribution if refunds available. |
 | claim() | Withdraw caller's entire pull balance to caller. |
 
@@ -145,6 +164,8 @@ characters; frontend should use UTF-8 byte length.
 |---|---|
 | SLOT_COUNT() | 10000. |
 | MAX_WISH_BYTES() | 280. |
+| MAX_DEADLINE_DELAY() | 31622400 (366 days): furthest a deadline may lie ahead. |
+| MAX_SETTLEMENT_WINDOW() | 31536000 (365 days): longest settlement window. |
 | owner(), pendingOwner() | Current administrator and nominated successor. |
 | feeBeneficiary() | Immutable founder and operations recipient copied from constructor. |
 | deadline(), judge() | Deadline timestamp and frozen settlement signer. |
@@ -154,7 +175,7 @@ characters; frontend should use UTF-8 byte length.
 | judgingPolicySha256(), judgingPolicyURI() | Published criteria and policy commitment and optional location. |
 | slotData(), slotDataVersion(), slotDataSha256() | Version/digest pair or individual fields. |
 | launched() | Whether launch occurred. |
-| outcome() | 0 Pending, 1 Settled, 2 Refunding (set on first successful refund). |
+| outcome() | 0 Pending, 1 Settled, 2 Refunding (set on the judge's shortfall declaration or the first successful refund). |
 | refundsAvailable() | True if caller may request refund, subject to having contribution. |
 | treasury() | Outstanding undistributed gift pool in wei. |
 | totalClaimable() | Aggregate outstanding pull credits in wei. |
@@ -192,7 +213,8 @@ state, not pending transactions as completed purchases.
 | OrnamentBought(slot,buyer,kind,color,wish,referrer) | Purchase succeeds; referrer is effective recipient or zero. |
 | WishSubmitted(wishId,author,wish) | Judged entry added (free or automatic). |
 | Settled(wishIds,amount) | Pool fully credited to winners. |
-| RefundingStarted() | First successful refund. |
+| ShortfallDeclared(judge) | Judge declared a shortfall; followed by RefundingStarted. |
+| RefundingStarted() | Shortfall declaration, or first successful refund without one. |
 | RefundCredited(buyer,amount) | Buyer's gift contribution credited. |
 | Claimed(account,amount) | Pull balance paid (reverted if delivery fails). |
 
@@ -205,7 +227,7 @@ All are parameterless.
 | Unauthorized | Caller lacks required owner, pending-owner or judge identity. |
 | InvalidAddress | Zero constructor owner or successor. |
 | Frozen | Attempt to launch again or change launch settings afterward. |
-| InvalidConfiguration | Missing or invalid required launch setting. |
+| InvalidConfiguration | Missing or invalid required launch setting, including a deadline or window over its bound and a judge holding an owner role. |
 | UnsupportedFailureRule | Legacy indefinite settlement policy was selected. |
 | NotOpen | Sales or wishes outside launch-to-deadline interval. |
 | InvalidSlot | Slot exceeds 9999. |
@@ -218,7 +240,7 @@ All are parameterless.
 | SettlementUnavailable | Not launched, early, refunded, already settled, or refunds available. |
 | InvalidWishId | ID does not exist. |
 | DuplicateWish | Repeated winner ID. |
-| RefundUnavailable | Frozen policy does not permit refund at this time. |
+| RefundUnavailable | Frozen policy does not permit refund, or a shortfall declaration, at this time. |
 | NothingToClaim | No pull credit or no remaining gift contribution. |
 | TransferFailed | ETH receiver rejected payment; balance preserved. |
 | Reentrant | Mutating call attempted during claim delivery. |

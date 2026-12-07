@@ -65,11 +65,16 @@ contract ImdChristmasTree {
     event WishSubmitted(uint256 indexed wishId, address indexed author, string wish);
     event Settled(uint256[10] wishIds, uint256 amount);
     event RefundingStarted();
+    event ShortfallDeclared(address indexed judge);
     event RefundCredited(address indexed buyer, uint256 amount);
     event Claimed(address indexed account, uint256 amount);
 
     uint16 public constant SLOT_COUNT = 10_000;
     uint256 public constant MAX_WISH_BYTES = 280;
+    /// @notice Longest sales period: the entry deadline is at most this far ahead when set and at launch.
+    uint256 public constant MAX_DEADLINE_DELAY = 366 days;
+    /// @notice Longest settlement window, so timeout refunds always open in bounded time.
+    uint256 public constant MAX_SETTLEMENT_WINDOW = 365 days;
 
     address public immutable feeBeneficiary;
     address public owner;
@@ -140,13 +145,15 @@ contract ImdChristmasTree {
     }
 
     function setDeadline(uint256 value) external outsideClaim onlyOwner beforeLaunch {
-        if (value <= block.timestamp || settlementWindow > type(uint256).max - value) revert InvalidConfiguration();
+        if (value <= block.timestamp || value - block.timestamp > MAX_DEADLINE_DELAY) revert InvalidConfiguration();
         deadline = value;
         emit DeadlineSet(value);
     }
 
+    /// @notice The judge directs the whole gift pool at settlement, so the role is kept apart from
+    /// the owner, a nominated owner and the fee beneficiary. launch() checks the separation again.
     function setJudge(address value) external outsideClaim onlyOwner beforeLaunch {
-        if (value == address(0)) revert InvalidConfiguration();
+        if (value == address(0) || _holdsOwnerRole(value)) revert InvalidConfiguration();
         judge = value;
         emit JudgeSet(value);
     }
@@ -162,7 +169,7 @@ contract ImdChristmasTree {
     }
 
     function setSettlementWindow(uint256 value) external outsideClaim onlyOwner beforeLaunch {
-        if (value == 0 || value > type(uint256).max - deadline) revert InvalidConfiguration();
+        if (value == 0 || value > MAX_SETTLEMENT_WINDOW) revert InvalidConfiguration();
         settlementWindow = value;
         emit SettlementWindowSet(value);
     }
@@ -203,14 +210,19 @@ contract ImdChristmasTree {
             sum += winnerSharesBps[i];
         }
         if (
-            deadline <= block.timestamp || judge == address(0) || sum != 10_000 || settlementWindow == 0
-                || settlementWindow > type(uint256).max - deadline || !failureRuleConfigured || slotDataVersion == 0
+            deadline <= block.timestamp || deadline - block.timestamp > MAX_DEADLINE_DELAY || judge == address(0)
+                || _holdsOwnerRole(judge) || sum != 10_000 || settlementWindow == 0
+                || settlementWindow > MAX_SETTLEMENT_WINDOW || !failureRuleConfigured || slotDataVersion == 0
                 || slotDataSha256 == bytes32(0) || judgingPolicySha256 == bytes32(0)
         ) {
             revert InvalidConfiguration();
         }
         launched = true;
         emit Launched();
+    }
+
+    function _holdsOwnerRole(address account) private view returns (bool) {
+        return account == owner || account == pendingOwner || account == feeBeneficiary;
     }
 
     function price(uint8 kind) public pure returns (uint256) {
@@ -287,10 +299,22 @@ contract ImdChristmasTree {
     }
 
     /// @notice The selected RefundBuyers policy refunds at the deadline on entry
-    /// shortfall, or at settlementEnd if at least ten entries exist and settlement failed.
+    /// shortfall, from the judge's shortfall declaration, or at settlementEnd if at
+    /// least ten entries exist and settlement failed.
     function refundsAvailable() public view returns (bool) {
         if (!launched || outcome == Outcome.Settled || block.timestamp < deadline) return false;
-        return wishes.length < 10 || block.timestamp >= settlementEnd();
+        return outcome == Outcome.Refunding || wishes.length < 10 || block.timestamp >= settlementEnd();
+    }
+
+    /// @notice The judge declares that fewer than ten recorded wishes qualify, instead of settling.
+    /// Refunds open at once rather than at settlementEnd, and settlement is closed for good.
+    /// Recorded wishes are free, so their count alone cannot show a shortfall.
+    function declareShortfall() external outsideClaim {
+        if (msg.sender != judge) revert Unauthorized();
+        if (!launched || block.timestamp < deadline || outcome != Outcome.Pending) revert RefundUnavailable();
+        outcome = Outcome.Refunding;
+        emit ShortfallDeclared(msg.sender);
+        emit RefundingStarted();
     }
 
     function settle(uint256[10] calldata wishIds) external outsideClaim {

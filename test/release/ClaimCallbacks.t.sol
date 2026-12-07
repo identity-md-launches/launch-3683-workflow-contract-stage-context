@@ -9,12 +9,14 @@ contract ClaimCallbackProbe {
     uint256 public callbacks;
     uint256 public received;
     uint256 public observedCredit;
+    // The probe is owner and fee beneficiary, so the judge must be another address (role separation).
+    address public constant JUDGE = address(0x1D6E);
 
     function configure(uint256 deadline) external {
         uint16[10] memory shares;
         shares[0] = 10_000;
         tree.setDeadline(deadline);
-        tree.setJudge(address(this));
+        tree.setJudge(JUDGE);
         tree.setWinnerSharesBps(shares);
         tree.setSettlementWindow(1 days);
         tree.setFailureRule(ImdChristmasTree.FailureRule.RefundBuyers);
@@ -43,6 +45,7 @@ contract ClaimCallbackProbe {
         _blocked(abi.encodeCall(tree.buy, (2, 1, 0, "callback buy", address(0))), 0.001 ether);
         _blocked(abi.encodeCall(tree.submitWish, ("callback wish")), 0);
         _blocked(abi.encodeCall(tree.settle, (ids)), 0);
+        _blocked(abi.encodeCall(tree.declareShortfall, ()), 0);
         _blocked(abi.encodeCall(tree.transferOwnership, (address(1))), 0);
         _blocked(abi.encodeCall(tree.acceptOwnership, ()), 0);
         _blocked(abi.encodeCall(tree.setDeadline, (1)), 0);

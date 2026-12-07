@@ -38,10 +38,9 @@ contract LiabilityHandler is Test {
         tree.setFailureRule(ImdChristmasTree.FailureRule.RefundBuyers);
         tree.setJudgingPolicy(sha256("test policy"), "");
         tree.setSlotData(1, sha256("test slots"));
-        tree.transferOwnership(address(this));
-        vm.stopPrank();
-        tree.acceptOwnership();
+        // The handler is the judge, so it can no longer also take ownership: the owner launches.
         tree.launch();
+        vm.stopPrank();
         for (uint256 i; i < ACTORS; ++i) {
             vm.deal(actor(i), 100 ether);
         }
@@ -116,6 +115,18 @@ contract LiabilityHandler is Test {
         else vm.warp(settlementEnd);
     }
 
+    function declareShortfall(uint8 seed) external {
+        // Rare, so settlement and the timeout branch stay reachable in most runs.
+        if (seed % 16 != 0) return;
+        if (block.timestamp < deadline || expectedOutcome != ImdChristmasTree.Outcome.Pending) {
+            vm.expectRevert(ImdChristmasTree.RefundUnavailable.selector);
+            tree.declareShortfall();
+            return;
+        }
+        tree.declareShortfall();
+        expectedOutcome = ImdChristmasTree.Outcome.Refunding;
+    }
+
     function settle() external {
         uint256[10] memory ids;
         for (uint256 i; i < 10; ++i) {
@@ -143,7 +154,9 @@ contract LiabilityHandler is Test {
         vm.prank(buyer);
         if (
             expectedOutcome == ImdChristmasTree.Outcome.Settled || block.timestamp < deadline
-                || (authors.length >= 10 && block.timestamp < settlementEnd)
+                || (expectedOutcome != ImdChristmasTree.Outcome.Refunding
+                    && authors.length >= 10
+                    && block.timestamp < settlementEnd)
         ) {
             vm.expectRevert(ImdChristmasTree.RefundUnavailable.selector);
             tree.refund();
@@ -184,18 +197,21 @@ contract LiabilityInvariantTest is Test {
     function setUp() public {
         handler = new LiabilityHandler();
         tree = handler.tree();
-        bytes4[] memory selectors = new bytes4[](6);
+        bytes4[] memory selectors = new bytes4[](7);
         selectors[0] = handler.purchase.selector;
         selectors[1] = handler.enter.selector;
         selectors[2] = handler.advance.selector;
         selectors[3] = handler.settle.selector;
         selectors[4] = handler.refund.selector;
         selectors[5] = handler.claim.selector;
+        selectors[6] = handler.declareShortfall.selector;
         targetSelector(FuzzSelector(address(handler), selectors));
         targetContract(address(handler));
     }
 
     /// forge-config: default.invariant.fail-on-revert = true
+    /// forge-config: default.invariant.runs = 64
+    /// forge-config: default.invariant.depth = 200
     function invariant_LiabilitiesMatchModel() public view {
         uint256 totalCredits = _assertCredit(handler.BENEFICIARY());
         uint256 totalContributions;
